@@ -2,7 +2,7 @@
 
 A personal daily/weekly task scheduler — installable as a PWA, works offline, with AI planning assistant, WhatsApp sharing, reminders, and print support.
 
-**Live demo:** `https://YOUR-USERNAME.github.io/scheduler`
+**Live demo:** `https://YOUR-USERNAME.github.io/Day-Flow/`
 
 ---
 
@@ -52,7 +52,7 @@ Go to [github.com](https://github.com) and sign up for free.
 ### Step 5 — Access your app
 After ~2 minutes, your app is live at:
 ```
-https://YOUR-USERNAME.github.io/scheduler
+https://YOUR-USERNAME.github.io/Day-Flow/
 ```
 
 ---
