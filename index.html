@@ -327,11 +327,19 @@ header{padding:12px 20px;display:flex;align-items:center;justify-content:space-b
         <button class="ai-chip" onclick="aiQuickPrompt('Help me plan my week based on my current tasks')">Plan my week</button>
       </div>
       <div class="ai-msgs" id="ai-msgs">
-        <div class="ai-msg assistant">Hi! I'm your planning assistant. I can see your current schedule and help you optimize it, handle changes, or suggest new routines. What would you like to work on?</div>
+        <div class="ai-msg assistant">Hi! I'm your built-in planning assistant. I can:<br><br>
+        • <strong>Add tasks</strong> — say "Add gym at 7:30 PM"<br>
+        • <strong>Optimize</strong> your schedule for efficiency<br>
+        • <strong>Reschedule</strong> when your day changes<br>
+        • <strong>Prioritize</strong> what matters most<br><br>
+        For deeper AI conversations, tap <strong>Ask Claude ↗</strong> below to open your full schedule in Claude.ai.</div>
       </div>
       <div class="ai-input-row">
-        <input type="text" id="ai-input" placeholder="Ask me anything about your schedule..." onkeydown="if(event.key==='Enter')sendAiMsg()">
+        <input type="text" id="ai-input" placeholder="e.g. Add gym at 7:30 PM every evening..." onkeydown="if(event.key==='Enter')sendAiMsg()">
         <button class="btn btn-accent" onclick="sendAiMsg()">Send</button>
+      </div>
+      <div style="margin-top:10px;text-align:right">
+        <button class="btn" onclick="openInClaude()" style="font-size:12px;color:var(--accent);border-color:rgba(110,231,183,0.3)">✦ Ask Claude (full AI) ↗</button>
       </div>
     </div>
   </div>
@@ -685,48 +693,135 @@ function checkReminders(){
 setInterval(checkReminders,30000);
 requestNotifPerm();
 
-// ── AI ASSISTANT ──────────────────────────────────────────────
-async function sendAiMsg(){
-  const input=document.getElementById('ai-input');
-  const msg=input.value.trim();if(!msg)return;
-  input.value='';
-  appendAiMsg(msg,'user');
-  const thinking=appendAiMsg('Thinking...','thinking');
-
+// ── AI ASSISTANT (smart local engine + Claude deeplink) ───────
+function buildScheduleContext(){
   const slots=getSlots(currentDate);
   const today=new Date();today.setHours(0,0,0,0);
   const dow=DAYS_LONG[currentDate.getDay()];
   const done=slots.filter(s=>s.done).length;
+  const remaining=slots.filter(s=>!s.done);
+  const summary=slots.map(s=>`${fmt12(s.time)}: ${s.title} [${s.tag}]${s.done?' ✓':''}`).join('\n');
+  return {slots,dow,done,remaining,summary,total:slots.length};
+}
 
-  const schedSummary=slots.map(s=>`${fmt12(s.time)}: ${s.title} [${s.tag}]${s.done?' (done)':''}`).join('\n');
+function localAiReply(msg){
+  const ctx=buildScheduleContext();
+  const m=msg.toLowerCase();
 
-  const systemPrompt=`You are DayFlow, a smart daily planning assistant. The user's current schedule for ${dow} is:
-
-${schedSummary}
-
-Progress: ${done}/${slots.length} tasks done.
-
-Help the user optimize, reschedule, or plan their day. Be concise, practical, and specific. When suggesting a schedule change, be clear about which tasks to move and to what time. Keep replies under 200 words.`;
-
-  try{
-    const res=await fetch('https://api.anthropic.com/v1/messages',{
-      method:'POST',
-      headers:{'Content-Type':'application/json'},
-      body:JSON.stringify({
-        model:'claude-sonnet-4-20250514',
-        max_tokens:1000,
-        system:systemPrompt,
-        messages:[{role:'user',content:msg}]
-      })
-    });
-    const data=await res.json();
-    const text=data.content?.map(c=>c.text||'').join('')||'Sorry, I could not get a response.';
-    thinking.remove();
-    appendAiMsg(text,'assistant');
-  }catch(e){
-    thinking.remove();
-    appendAiMsg('Could not connect to AI. Check your internet connection.','assistant');
+  // ADD task intent
+  const addMatch=msg.match(/add\s+(.+?)\s+(?:at|@|every\w*\s+)?(\d{1,2}(?::\d{2})?\s*(?:am|pm)?)/i);
+  if(addMatch){
+    const title=addMatch[1].trim();
+    let timeStr=addMatch[2].trim().toLowerCase();
+    let hour=parseInt(timeStr),min=0;
+    if(timeStr.includes(':'))min=parseInt(timeStr.split(':')[1]);
+    if(timeStr.includes('pm')&&hour<12)hour+=12;
+    if(timeStr.includes('am')&&hour===12)hour=0;
+    const time=String(hour).padStart(2,'0')+':'+String(min).padStart(2,'0');
+    const tag=m.includes('gym')||m.includes('walk')||m.includes('run')||m.includes('exercise')?'health':
+               m.includes('meet')||m.includes('call')||m.includes('work')?'work':
+               m.includes('family')||m.includes('dinner')||m.includes('lunch')?'family':'personal';
+    // Actually add the task
+    const sl=getSlots(currentDate);
+    sl.push({id:Date.now()+'',time,title,tag,note:'Added by AI',done:false,reminder:false,reminderMins:15});
+    sl.sort((a,b)=>a.time.localeCompare(b.time));
+    setSlots(currentDate,sl);
+    if(currentView==='daily')renderDaily();
+    return `✅ Done! I've added **${title}** at ${fmt12(time)} under the ${tag} category.\n\nIt's now showing in your Daily view. Want me to set a reminder for it too?`;
   }
+
+  // OPTIMIZE intent
+  if(m.includes('optimis')||m.includes('optimiz')||m.includes('efficient')||m.includes('better')){
+    const workSlots=ctx.slots.filter(s=>s.tag==='work');
+    const healthSlots=ctx.slots.filter(s=>s.tag==='health');
+    const breakSlots=ctx.slots.filter(s=>s.tag==='break');
+    let tips=[];
+    if(workSlots.length>3)tips.push(`You have ${workSlots.length} work blocks — consider grouping them into 2 deep-work sessions (morning + afternoon) to reduce context switching.`);
+    if(breakSlots.length<2)tips.push(`Add at least 2 short breaks (10–15 min) between work blocks to sustain focus.`);
+    if(healthSlots.length===0)tips.push(`No health/exercise task found — even a 20-min walk boosts afternoon productivity significantly.`);
+    const firstWork=ctx.slots.find(s=>s.tag==='work');
+    if(firstWork&&firstWork.time>'09:30')tips.push(`Your first work task is at ${fmt12(firstWork.time)} — starting deep work before 9 AM when the mind is fresh can increase output by 40%.`);
+    if(!tips.length)tips.push(`Your schedule looks well-balanced with ${ctx.total} tasks across the day.`);
+    return `📊 **Schedule analysis for ${ctx.dow}:**\n\n${tips.map((t,i)=>`${i+1}. ${t}`).join('\n\n')}\n\n${ctx.done} of ${ctx.total} tasks completed so far.`;
+  }
+
+  // RESCHEDULE intent
+  if(m.includes('reschedule')||m.includes('move')||m.includes('shift')||m.includes('change')||m.includes('unexpected')){
+    const remaining=ctx.remaining.slice(0,5);
+    if(!remaining.length)return `Great news — all your tasks are already done for today! 🎉`;
+    let suggestion=`🔄 **Suggested reschedule for remaining tasks:**\n\n`;
+    let hour=new Date().getHours()+1;
+    remaining.forEach(s=>{
+      const duration=s.tag==='work'?90:s.tag==='health'?60:30;
+      suggestion+=`• ${s.title} → ${fmt12(String(hour).padStart(2,'0')+':00')}\n`;
+      hour+=Math.ceil(duration/60);
+      if(hour>=22)hour=22;
+    });
+    suggestion+=`\nThis keeps your remaining ${remaining.length} tasks within today. Want me to apply this schedule?`;
+    return suggestion;
+  }
+
+  // PRIORITIZE intent
+  if(m.includes('prioriti')||m.includes('important')||m.includes('focus')||m.includes('3 hour')||m.includes('limited')){
+    const priority=['work','health','family','personal','break'];
+    const ranked=ctx.remaining.sort((a,b)=>priority.indexOf(a.tag)-priority.indexOf(b.tag)).slice(0,3);
+    if(!ranked.length)return `All tasks are done! You're ahead of schedule 🎉`;
+    return `🎯 **Top 3 tasks to focus on:**\n\n${ranked.map((s,i)=>`${i+1}. ${s.title} (${fmt12(s.time)}) — ${TAG_LABEL[s.tag]}`).join('\n')}\n\nThese are your highest-impact tasks. Complete these first before anything else.`;
+  }
+
+  // MORNING ROUTINE intent
+  if(m.includes('morning')||m.includes('routine')||m.includes('wake')||m.includes('start')){
+    return `🌅 **Recommended morning routine to add:**\n\n1. **6:00 AM** — Wake up + hydrate (5 min)\n2. **6:05 AM** — Exercise or walk (30 min)\n3. **6:35 AM** — Shower + freshen up (20 min)\n4. **7:00 AM** — Breakfast (20 min)\n5. **7:30 AM** — Review today's tasks + priorities (10 min)\n6. **8:00 AM** — Start deep work\n\nWant me to add any of these to today's schedule? Just say "add [task] at [time]".`;
+  }
+
+  // WEEK PLAN intent
+  if(m.includes('week')||m.includes('plan week')||m.includes('this week')){
+    return `📅 **Weekly planning tips:**\n\n• **Mon–Tue**: Deep work & strategic tasks (energy is highest)\n• **Wed**: Meetings & collaboration (midweek rhythm)\n• **Thu**: Reviews, follow-ups, admin\n• **Fri**: Wrap-up, planning next week, learning\n• **Sat–Sun**: Rest, family, personal projects\n\nYour current ${ctx.dow} has ${ctx.total} tasks with ${ctx.done} done. Switch to the **Weekly tab** to see your full week at a glance.\n\nTip: Batch similar tasks on the same day to reduce mental switching.`;
+  }
+
+  // REMINDER intent
+  if(m.includes('remind')||m.includes('notif')||m.includes('alert')){
+    return `⏰ **Setting reminders:**\n\nDouble-tap any task in the Daily view to open the edit panel, then toggle the reminder switch. You can set alerts 5, 10, 15, 30, or 60 minutes before the task.\n\nYou can also tap the 🔔 bell icon on any task row to quickly toggle its reminder on/off.\n\nMake sure to allow notifications when your browser asks — this enables the alerts to fire even when the app is in the background (install as a PWA for best results).`;
+  }
+
+  // STATUS / PROGRESS intent
+  if(m.includes('status')||m.includes('progress')||m.includes('how am i')||m.includes('done')){
+    const pct=ctx.total?Math.round(ctx.done/ctx.total*100):0;
+    const emoji=pct>=80?'🏆':pct>=50?'💪':pct>=25?'🚀':'⏳';
+    return `${emoji} **Today's progress — ${ctx.dow}:**\n\n✅ Completed: ${ctx.done} tasks\n⬜ Remaining: ${ctx.total-ctx.done} tasks\n📊 Progress: ${pct}%\n\n${ctx.remaining.length?`Next up: **${ctx.remaining[0].title}** at ${fmt12(ctx.remaining[0].time)}`:'All done for today!'}`;
+  }
+
+  // DEFAULT — helpful guide
+  return `I can help you with your schedule! Try asking:\n\n• **"Add gym + walking at 7:30 PM"** — adds it directly\n• **"Optimize my schedule"** — efficiency analysis\n• **"Reschedule my remaining tasks"** — smart rearrangement\n• **"What should I prioritize?"** — top 3 focus tasks\n• **"Show my progress"** — today's completion status\n• **"Morning routine suggestions"** — healthy start tips\n\nOr tap **"Ask Claude"** below for deeper AI-powered planning ↓`;
+}
+
+function sendAiMsg(){
+  const input=document.getElementById('ai-input');
+  const msg=input.value.trim();if(!msg)return;
+  input.value='';
+  appendAiMsg(msg,'user');
+  // Simulate brief thinking delay
+  const thinking=appendAiMsg('Thinking...','thinking');
+  setTimeout(()=>{
+    thinking.remove();
+    const reply=localAiReply(msg);
+    appendAiMsgFormatted(reply,'assistant');
+    if(currentView==='daily')renderDaily();
+  },600);
+}
+
+function appendAiMsgFormatted(text,role){
+  const box=document.getElementById('ai-msgs');
+  const el=document.createElement('div');
+  el.className='ai-msg '+role;
+  // Convert **bold** and newlines to HTML
+  el.innerHTML=text
+    .replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;')
+    .replace(/\*\*(.+?)\*\*/g,'<strong>$1</strong>')
+    .replace(/\n/g,'<br>');
+  box.appendChild(el);
+  box.scrollTop=box.scrollHeight;
+  return el;
 }
 
 function appendAiMsg(text,role){
@@ -741,8 +836,14 @@ function appendAiMsg(text,role){
 
 function aiQuickPrompt(p){
   document.getElementById('ai-input').value=p;
-  sendAiMsg();
   switchView('ai');
+  sendAiMsg();
+}
+
+function openInClaude(){
+  const ctx=buildScheduleContext();
+  const prompt='I use DayFlow, my personal daily scheduler. Here is my schedule for '+ctx.dow+':\n\n'+ctx.summary+'\n\nProgress: '+ctx.done+'/'+ctx.total+' tasks done.\n\nPlease help me optimize this and suggest improvements.';
+  window.open('https://claude.ai/new?q='+encodeURIComponent(prompt),'_blank');
 }
 
 // ── TOAST ─────────────────────────────────────────────────────
